@@ -1,4 +1,5 @@
-"""Extract → dbt build (models + tests) → report. Exit code 1 on any failure.
+"""Extract → dbt build (models + tests) → report. Exit code 1 on failure (a source outage is only
+a warning when earlier days are already in bronze).
 
 Usage:
     python scripts/run_pipeline.py              # incremental: missing days + today
@@ -31,11 +32,17 @@ def main() -> int:
 
     if not args.skip_extract:
         logger.info("1/3 Extract")
+        bronze = ROOT / "data" / "bronze"
         try:
-            extract(ROOT / "data" / "bronze", date.today() - timedelta(days=args.days), date.today())
+            extract(bronze, date.today() - timedelta(days=args.days), date.today())
         except FetchError as error:
-            logger.error(error)
-            return 1
+            # The ministry API is sometimes down for days. If earlier days are already in bronze,
+            # rebuild and publish from them (the page shows the last available date) instead of
+            # leaving the site stale; with an empty bronze there is nothing to publish.
+            if not any(bronze.glob("date=*/prices.ndjson.gz")):
+                logger.error(error)
+                return 1
+            logger.warning("Source unavailable, publishing the data already in bronze: %s", error)
     logger.info("2/3 dbt build")
     dbt = ROOT / "dbt"
     if subprocess.run(["dbt", "build", "--project-dir", str(dbt), "--profiles-dir", str(dbt)], cwd=dbt).returncode:
